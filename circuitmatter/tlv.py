@@ -4,22 +4,32 @@
 
 from __future__ import annotations
 
-import abc
 import enum
-import math
 import struct
-from collections.abc import Iterable
-from typing import (
-    AnyStr,
-    Generic,
-    Literal,
-    TypeVar,
-    overload,
-)
+
+try:
+    from collections.abc import Iterable
+    from typing import Literal, TypeVar
+
+    _T = TypeVar("_T")
+except ImportError:
+    pass
 
 # As a byte string to save space.
 TAG_LENGTH = b"\x00\x01\x02\x04\x02\x04\x06\x08"
 INT_SIZE = "BHIQ"
+
+
+def class_mro(cls):
+    """Return the classes in ``cls.__mro__``, which CircuitPython doesn't have."""
+    mro = []
+    for base in cls.__bases__:
+        for superclass in class_mro(base):
+            # A shared base class goes after all of its subclasses.
+            if superclass in mro:
+                mro.remove(superclass)
+            mro.append(superclass)
+    return [cls] + mro
 
 
 class ElementType(enum.IntEnum):
@@ -111,17 +121,21 @@ class Container:
 
     @classmethod
     def _members(cls) -> Iterable[tuple[str, Member]]:
-        for superclass in cls.__mro__:
-            for field_name, descriptor in vars(superclass).items():
+        members = []
+        for superclass in class_mro(cls):
+            for field_name, descriptor in superclass.__dict__.items():
                 if not field_name.startswith("_") and isinstance(descriptor, Member):
-                    yield field_name, descriptor
+                    members.append((field_name, descriptor))
+        # CircuitPython doesn't keep class members in the order they were defined.
+        members.sort(key=lambda member: member[1].tag)
+        return members
 
     @classmethod
     def _members_by_tag(cls) -> dict[int, tuple[str, Member]]:
         if hasattr(cls, "_members_by_tag_cache"):
             return cls._members_by_tag_cache
         members = {}
-        for field_name, descriptor in vars(cls).items():
+        for field_name, descriptor in cls.__dict__.items():
             if not field_name.startswith("_") and isinstance(descriptor, Member):
                 members[descriptor.tag] = (field_name, descriptor)
         cls._members_by_tag_cache = members
@@ -203,16 +217,11 @@ class Structure(Container):
         return instance
 
 
-_T = TypeVar("_T")
-_NULLABLE = TypeVar("_NULLABLE", Literal[True], Literal[False])
-_OPT = TypeVar("_OPT", Literal[True], Literal[False])
-
-
-class Member(abc.ABC, Generic[_T, _OPT, _NULLABLE]):
+class Member:
     max_value_length: int = 0
 
     def __init__(
-        self, tag, *, optional: _OPT = False, nullable: _NULLABLE = False, default=None
+        self, tag, *, optional: bool = False, nullable: bool = False, default=None
     ) -> None:
         """
         :param optional: Indicates whether the value MAY be omitted from the encoding.
@@ -243,20 +252,6 @@ class Member(abc.ABC, Generic[_T, _OPT, _NULLABLE]):
     def max_length(self):
         return 1 + self.tag_length + self.max_value_length
 
-    @overload
-    def __get__(
-        self: Member[_T, Literal[True], _NULLABLE] | Member[_T, _OPT, Literal[True]],
-        obj: Structure,
-        objtype: type[Structure] | None = None,
-    ) -> _T | None: ...
-
-    @overload
-    def __get__(
-        self: Member[_T, Literal[False], Literal[False]],
-        obj: Structure,
-        objtype: type[Structure] | None = None,
-    ) -> _T: ...
-
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self.tag
@@ -264,16 +259,6 @@ class Member(abc.ABC, Generic[_T, _OPT, _NULLABLE]):
             return obj.values[self.tag]
         return self._default
 
-    @overload
-    def __set__(
-        self: Member[_T, Literal[True], _NULLABLE] | Member[_T, _OPT, Literal[True]],
-        obj: Structure,
-        value: _T | None,
-    ) -> None: ...
-    @overload
-    def __set__(
-        self: Member[_T, Literal[False], Literal[False]], obj: Structure, value: _T
-    ) -> None: ...
     def __set__(self, obj, value):
         if value is None and not self.nullable:
             raise ValueError("Not nullable")
@@ -356,39 +341,19 @@ class Member(abc.ABC, Generic[_T, _OPT, _NULLABLE]):
         """Return the decoded value at ``offset`` in ``buffer``"""
         return self.decode_member(buffer[offset], buffer, offset + 1)[0]
 
-    @abc.abstractmethod
     def decode_member(self, control_octet: int, buffer: memoryview, offset: int = 0) -> (_T, int):
         """Return the decoded value at ``offset`` in ``buffer``. ``offset`` is after the tag
         (but before any length)"""
         ...
 
-    @abc.abstractmethod
     def encode_element_type(self, value: _T) -> int:
         """Return Element Type Field as defined in Appendix A in the spec"""
         ...
 
-    @overload
-    @abc.abstractmethod
-    def encode_value_into(
-        self: Member[_T, Literal[True], _NULLABLE] | Member[_T, _OPT, Literal[True]],
-        value: _T | None,
-        buffer: bytearray,
-        offset: int,
-    ) -> int: ...
-    @overload
-    @abc.abstractmethod
-    def encode_value_into(
-        self: Member[_T, Literal[False], Literal[False]],
-        value: _T,
-        buffer: bytearray,
-        offset: int,
-    ) -> int: ...
-    @abc.abstractmethod
     def encode_value_into(self, value: _T | None, buffer: bytearray, offset: int) -> int:
         """Encode ``value`` into ``buffer`` and return the new offset"""
         ...
 
-    @abc.abstractmethod
     def print(self, value: _T) -> str:
         """Return string representation of ``value``"""
         ...
@@ -404,17 +369,13 @@ class Member(abc.ABC, Generic[_T, _OPT, _NULLABLE]):
         return value
 
 
-# number type
-_NT = TypeVar("_NT", float, int)
-
-
-class NumberMember(Member[_NT, _OPT, _NULLABLE], Generic[_NT, _OPT, _NULLABLE]):
+class NumberMember(Member):
     def __init__(
         self,
         tag,
         _format: str,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         minimum: int | None = None,
         maximum: int | None = None,
         **kwargs,
@@ -427,7 +388,7 @@ class NumberMember(Member[_NT, _OPT, _NULLABLE], Generic[_NT, _OPT, _NULLABLE]):
         self._maximum = maximum
         if self.integer:
             self._element_type = ElementType.SIGNED_INT if self.signed else ElementType.UNSIGNED_INT
-            self._element_type |= int(math.log(self.max_value_length, 2))
+            self._element_type |= self.max_value_length.bit_length() - 1
         else:
             self._element_type = ElementType.FLOAT
             if self.max_value_length == 8:
@@ -453,12 +414,12 @@ class NumberMember(Member[_NT, _OPT, _NULLABLE], Generic[_NT, _OPT, _NULLABLE]):
         super().__set__(obj, value)  # type: ignore  # self inference issues
 
     @staticmethod
-    def decode_member(control_octet, buffer, offset=0, depth=0) -> tuple[_NT, int]:
+    def decode_member(control_octet, buffer, offset=0, depth=0) -> tuple[float | int, int]:
         element_type = control_octet & 0x1F
         element_category = element_type >> 2
         if element_category in {0, 1}:
             length = 1 << (control_octet & 0x3)
-            encoded_format = INT_SIZE[int(math.log(length, 2))]
+            encoded_format = INT_SIZE[length.bit_length() - 1]
             if element_category == 0:
                 encoded_format = encoded_format.lower()
         else:
@@ -518,15 +479,15 @@ class NumberMember(Member[_NT, _OPT, _NULLABLE], Generic[_NT, _OPT, _NULLABLE]):
         return offset + self.max_value_length
 
 
-class IntMember(NumberMember[int, _OPT, _NULLABLE]):
+class IntMember(NumberMember):
     def __init__(
         self,
         tag,
         *,
         signed: bool = True,
         octets: Literal[1, 2, 4, 8] = 1,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         **kwargs,
     ):
         """
@@ -537,7 +498,7 @@ class IntMember(NumberMember[int, _OPT, _NULLABLE]):
         :param nullable: Indicates whether a TLV Null MAY be encoded in place of a value.
         """
         # TODO 7.18.1 mentions other bit lengths (that are not a power of 2) than the TLV Appendix
-        uformat = INT_SIZE[int(math.log2(octets))]
+        uformat = INT_SIZE[octets.bit_length() - 1]
         # < = little-endian
         self.format = f"<{uformat.lower() if signed else uformat}"
         super().__init__(tag, _format=self.format, optional=optional, nullable=nullable, **kwargs)
@@ -568,14 +529,14 @@ class BitmapMember(EnumMember):
         return repr(self.enum_class(value))
 
 
-class FloatMember(NumberMember[float, _OPT, _NULLABLE]):
+class FloatMember(NumberMember):
     def __init__(
         self,
         tag,
         *,
         octets: Literal[4, 8] = 4,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         **kwargs,
     ):
         """
@@ -590,7 +551,7 @@ class FloatMember(NumberMember[float, _OPT, _NULLABLE]):
         super().__init__(tag, _format=self.format, optional=optional, nullable=nullable, **kwargs)
 
 
-class BoolMember(Member[bool, _OPT, _NULLABLE]):
+class BoolMember(Member):
     max_value_length = 0
 
     @staticmethod
@@ -609,7 +570,7 @@ class BoolMember(Member[bool, _OPT, _NULLABLE]):
         return offset
 
 
-class StringMember(Member[AnyStr, _OPT, _NULLABLE], Generic[AnyStr, _OPT, _NULLABLE]):
+class StringMember(Member):
     _base_element_type: ElementType
 
     def __init__(
@@ -617,14 +578,14 @@ class StringMember(Member[AnyStr, _OPT, _NULLABLE], Generic[AnyStr, _OPT, _NULLA
         tag,
         max_length: int,
         *,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         min_length: int = 0,
         **kwargs,
     ):
         self._element_type = self._base_element_type
 
-        max_length_encoding = int(math.log(max_length, 256))
+        max_length_encoding = (max_length.bit_length() - 1) // 8
         max_length_format = INT_SIZE[max_length_encoding]
         self.length_length = struct.calcsize(max_length_format)
         self.min_length = min_length
@@ -646,19 +607,19 @@ class StringMember(Member[AnyStr, _OPT, _NULLABLE], Generic[AnyStr, _OPT, _NULLA
         super().__set__(obj, value)  # type: ignore  # self inference issues
 
     def encode_element_type(self, value):
-        # Log only works for 1+ so make 0 1 for length encoding.
+        # bit_length() only works for 1+ so make 0 1 for length encoding.
         value_length = len(value)
         if value_length <= 0:
             value_length = 1
-        length_encoding = int(math.log(value_length, 256))
+        length_encoding = (value_length.bit_length() - 1) // 8
         return self._element_type | length_encoding
 
     def encode_value_into(self, value, buffer: bytearray, offset: int) -> int:
-        # Log only works for 1+ so make 0 1 for length encoding.
+        # bit_length() only works for 1+ so make 0 1 for length encoding.
         value_length = len(value)
         if value_length <= 0:
             value_length = 1
-        length_encoding = int(math.log(value_length, 256))
+        length_encoding = (value_length.bit_length() - 1) // 8
         length_format = INT_SIZE[length_encoding]
         length_length = struct.calcsize(length_format)
         struct.pack_into(length_format, buffer, offset, len(value))
@@ -675,23 +636,23 @@ class StringMember(Member[AnyStr, _OPT, _NULLABLE], Generic[AnyStr, _OPT, _NULLA
         return value_length, offset + length_length
 
 
-class OctetStringMember(StringMember[bytes, _OPT, _NULLABLE]):
+class OctetStringMember(StringMember):
     _base_element_type: ElementType = ElementType.OCTET_STRING
 
     @staticmethod
     def decode_member(control_octet, buffer, offset=0, depth=0):
         length, offset = StringMember.parse_length(control_octet, buffer, offset)
-        return (buffer[offset : offset + length].tobytes(), offset + length)
+        return (bytes(buffer[offset : offset + length]), offset + length)
 
 
-class UTF8StringMember(StringMember[str, _OPT, _NULLABLE]):
+class UTF8StringMember(StringMember):
     _base_element_type = ElementType.UTF8_STRING
 
     @staticmethod
     def decode_member(control_octet, buffer, offset=0, depth=0):
         length, offset = StringMember.parse_length(control_octet, buffer, offset)
         return (
-            buffer[offset : offset + length].tobytes().decode("utf-8"),
+            bytes(buffer[offset : offset + length]).decode("utf-8"),
             offset + length,
         )
 
@@ -702,17 +663,14 @@ class UTF8StringMember(StringMember[str, _OPT, _NULLABLE]):
         return f'"{value}"'
 
 
-_TLVStruct = TypeVar("_TLVStruct", bound=Structure)
-
-
-class StructMember(Member[_TLVStruct, _OPT, _NULLABLE]):
+class StructMember(Member):
     def __init__(
         self,
         tag,
-        substruct_class: type[_TLVStruct],
+        substruct_class: type[Structure],
         *,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         **kwargs,
     ):
         self.substruct_class = substruct_class
@@ -745,15 +703,15 @@ class ArrayEncodingError(Exception):
         self.offset = offset
 
 
-class ArrayMember(Member[_TLVStruct, _OPT, _NULLABLE]):
+class ArrayMember(Member):
     def __init__(
         self,
         tag,
-        substruct_class: type[_TLVStruct, Member],
+        substruct_class: type[Structure] | Member,
         *,
         max_length: int | None = None,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         **kwargs,
     ):
         self.substruct_class = substruct_class
@@ -908,17 +866,14 @@ class List(Container):
         return new
 
 
-_TLVList = TypeVar("_TLVList", bound=List)
-
-
 class ListMember(Member):
     def __init__(
         self,
         tag,
-        substruct_class: type[_TLVList],
+        substruct_class: type[List],
         *,
-        optional: _OPT = False,
-        nullable: _NULLABLE = False,
+        optional: bool = False,
+        nullable: bool = False,
         **kwargs,
     ):
         self.substruct_class = substruct_class

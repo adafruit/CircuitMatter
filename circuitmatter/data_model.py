@@ -4,13 +4,14 @@
 
 import binascii
 import enum
-import inspect
 import random
 import struct
 import traceback
-import typing
-from collections.abc import Iterable
-from typing import Union
+
+try:
+    from collections.abc import Iterable
+except ImportError:
+    pass
 
 from . import interaction_model, tlv
 
@@ -232,7 +233,7 @@ class _PersistentList:
 
 class ListAttribute(Attribute):
     def __init__(self, _id, element_type, **kwargs):
-        if inspect.isclass(element_type) and issubclass(element_type, enum.Enum):
+        if isinstance(element_type, type) and issubclass(element_type, enum.Enum):
             element_type = tlv.EnumMember(None, element_type)
         self.tlv_type = tlv.ArrayMember(None, element_type)
         self._element_type = element_type
@@ -362,8 +363,8 @@ class Cluster:
 
     @classmethod
     def _attributes(cls) -> Iterable[tuple[str, Attribute]]:
-        for superclass in cls.__mro__:
-            for field_name, descriptor in vars(superclass).items():
+        for superclass in tlv.class_mro(cls):
+            for field_name, descriptor in superclass.__dict__.items():
                 if not field_name.startswith("_") and isinstance(descriptor, Attribute):
                     yield field_name, descriptor
 
@@ -465,8 +466,8 @@ class Cluster:
 
     @classmethod
     def _commands(cls) -> Iterable[tuple[str, Command]]:
-        for superclass in cls.__mro__:
-            for field_name, descriptor in vars(superclass).items():
+        for superclass in tlv.class_mro(cls):
+            for field_name, descriptor in superclass.__dict__.items():
                 if not field_name.startswith("_") and isinstance(descriptor, Command):
                     yield field_name, descriptor
 

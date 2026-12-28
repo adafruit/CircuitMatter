@@ -2,18 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
-from abc import ABC
-
+from circuitmatter import tlv
 from circuitmatter.clusters.system_model import binding, descriptor, user_label
 
 
-class SimpleDevice(ABC):
+class SimpleDevice:
     def __init__(self, name):
         self.name = name
         self.servers = []
         self.descriptor = descriptor.DescriptorCluster()
         device_types = []
-        for superclass in type(self).__mro__:
+        for superclass in tlv.class_mro(type(self)):
             if not hasattr(superclass, "DEVICE_TYPE_ID"):
                 continue
             device_type = descriptor.DescriptorCluster.DeviceTypeStruct()

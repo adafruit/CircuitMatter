@@ -189,7 +189,7 @@ class _NodeOperationalCredentialsCluster(NodeOperationalCredentialsCluster):
         elements.attestation_nonce = args.AttestationNonce
         elements.timestamp = int(time.time())
         elements = elements.encode()
-        attestation_tbs = elements.tobytes() + session.attestation_challenge
+        attestation_tbs = bytes(elements) + session.attestation_challenge
         response = NodeOperationalCredentialsCluster.AttestationResponse()
         response.AttestationElements = elements
         response.AttestationSignature = self.dac_key.sign_deterministic(
@@ -268,7 +268,7 @@ class _NodeOperationalCredentialsCluster(NodeOperationalCredentialsCluster):
         elements.csr = new_key_csr
         elements.CSRNonce = args.CSRNonce
         elements = elements.encode()
-        nocsr_tbs = elements.tobytes() + session.attestation_challenge
+        nocsr_tbs = bytes(elements) + session.attestation_challenge
 
         # class CSRResponse(tlv.Structure):
         #     NOCSRElements = tlv.OctetStringMember(0, RESP_MAX)

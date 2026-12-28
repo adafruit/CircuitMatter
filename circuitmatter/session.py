@@ -640,7 +640,7 @@ class SessionManager:
         tbedata.resumptionID = session_context.resumption_id
 
         random = self.random.urandom(32)
-        exchange.transcript_hash = hashlib.sha256(sigma1.encode())
+        exchange.transcript_hash = hashlib.new("sha256", sigma1.encode())
         salt = (
             identity_protection_key
             + random
