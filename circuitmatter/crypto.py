@@ -123,7 +123,7 @@ class MatterCertificate(tlv.Structure):
 
 
 def Hash(*message) -> bytes:
-    h = hashlib.sha256()
+    h = hashlib.new("sha256")
     for m in message:
         h.update(m)
     return h.digest()

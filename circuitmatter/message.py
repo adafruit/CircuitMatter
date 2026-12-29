@@ -4,7 +4,6 @@
 
 import enum
 import struct
-from typing import Optional
 
 from . import tlv
 from .protocol import ProtocolId
